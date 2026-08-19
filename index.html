@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Тюнер гитары</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #0f0f0f;
+      color: #eee;
+      text-align: center;
+      padding: 20px;
+    }
+    h1 { margin-bottom: 8px; font-weight: 600; }
+    .subtitle { color: #888; margin-bottom: 30px; font-size: 15px; }
+    #note {
+      font-size: 96px;
+      font-weight: 700;
+      line-height: 1;
+      margin: 10px 0;
+      transition: color 0.15s;
+    }
+    #cents {
+      font-size: 28px;
+      height: 36px;
+      color: #aaa;
+    }
+    #freq {
+      font-size: 16px;
+      color: #666;
+      margin-top: 8px;
+    }
+    .bar-container {
+      width: 280px;
+      height: 12px;
+      background: #222;
+      border-radius: 6px;
+      margin: 24px 0 10px;
+      position: relative;
+      overflow: hidden;
+    }
+    #bar {
+      position: absolute;
+      top: 0;
+      left: 50%;
+      width: 4px;
+      height: 100%;
+      background: #4ade80;
+      transform: translateX(-50%);
+      transition: left 0.08s linear, background 0.15s;
+    }
+    .center-line {
+      position: absolute;
+      left: 50%;
+      top: 0;
+      width: 2px;
+      height: 100%;
+      background: #555;
+      transform: translateX(-50%);
+    }
+    button {
+      margin-top: 30px;
+      padding: 14px 32px;
+      font-size: 17px;
+      border: none;
+      border-radius: 10px;
+      background: #2563eb;
+      color: white;
+      cursor: pointer;
+      font-weight: 500;
+    }
+    button:hover { background: #1d4ed8; }
+    button:disabled {
+      background: #333;
+      color: #777;
+      cursor: not-allowed;
+    }
+    .status {
+      margin-top: 16px;
+      font-size: 14px;
+      color: #666;
+      min-height: 20px;
+    }
+    .strings {
+      margin-top: 40px;
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+    .string {
+      padding: 8px 14px;
+      background: #1a1a1a;
+      border-radius: 8px;
+      font-size: 14px;
+      color: #aaa;
+    }
+  </style>
+</head>
+<body>
+  <h1>Тюнер гитары</h1>
+  <div class="subtitle">Стандартный строй: E A D G B E</div>
+
+  <div id="note">—</div>
+  <div id="cents"></div>
+  <div id="freq"></div>
+
+  <div class="bar-container">
+    <div class="center-line"></div>
+    <div id="bar"></div>
+  </div>
+
+  <button id="startBtn">Включить микрофон</button>
+  <div class="status" id="status"></div>
+
+  <div class="strings">
+    <div class="string">6: E2</div>
+    <div class="string">5: A2</div>
+    <div class="string">4: D3</div>
+    <div class="string">3: G3</div>
+    <div class="string">2: B3</div>
+    <div class="string">1: E4</div>
+  </div>
+
+  <script>
+    const NOTES = [
+      { name: 'E2', freq: 82.41 },
+      { name: 'A2', freq: 110.00 },
+      { name: 'D3', freq: 146.83 },
+      { name: 'G3', freq: 196.00 },
+      { name: 'B3', freq: 246.94 },
+      { name: 'E4', freq: 329.63 }
+    ];
+
+    const noteEl = document.getElementById('note');
+    const centsEl = document.getElementById('cents');
+    const freqEl = document.getElementById('freq');
+    const barEl = document.getElementById('bar');
+    const statusEl = document.getElementById('status');
+    const startBtn = document.getElementById('startBtn');
+
+    let audioContext, analyser, buffer, stream;
+
+    function autoCorrelate(buf, sampleRate) {
+      const SIZE = buf.length;
+      const MAX_SAMPLES = Math.floor(SIZE / 2);
+      let bestOffset = -1;
+      let bestCorrelation = 0;
+      let rms = 0;
+
+      for (let i = 0; i < SIZE; i++) {
+        const val = buf[i];
+        rms += val * val;
+      }
+
+      rms = Math.sqrt(rms / SIZE);
+      if (rms < 0.01) return -1;
+
+      let lastCorrelation = 1;
+
+      for (let offset = 0; offset < MAX_SAMPLES; offset++) {
+        let correlation = 0;
+
+        for (let i = 0; i < MAX_SAMPLES; i++) {
+          correlation += Math.abs(buf[i] - buf[i + offset]);
+        }
+
+        correlation = 1 - (correlation / MAX_SAMPLES);
+
+        if (correlation > 0.9 && correlation > lastCorrelation) {
+          if (correlation > bestCorrelation) {
+            bestCorrelation = correlation;
+            bestOffset = offset;
+          }
+        }
+
+        lastCorrelation = correlation;
+      }
+
+      if (bestOffset > 0 && bestCorrelation > 0.01) {
+        return sampleRate / bestOffset;
+      }
+
+      return -1;
+    }
+
+    function getClosestNote(freq) {
+      let closest = NOTES[0];
+      let minDiff = Infinity;
+
+      for (const note of NOTES) {
+        const diff = Math.abs(Math.log2(freq / note.freq));
+
+        if (diff < minDiff) {
+          minDiff = diff;
+          closest = note;
+        }
+      }
+
+      return closest;
+    }
+
+    function freqToCents(freq, refFreq) {
+      return Math.round(1200 * Math.log2(freq / refFreq));
+    }
+
+    function updateUI(freq) {
+      if (freq === -1 || !Number.isFinite(freq)) {
+        noteEl.textContent = '—';
+        centsEl.textContent = '';
+        freqEl.textContent = '';
+        barEl.style.left = '50%';
+        barEl.style.background = '#4ade80';
+        noteEl.style.color = '#eee';
+        return;
+      }
+
+      const note = getClosestNote(freq);
+      const cents = freqToCents(freq, note.freq);
+      const absCents = Math.abs(cents);
+
+      noteEl.textContent = note.name;
+      noteEl.style.color =
+        absCents < 5 ? '#4ade80' :
+        absCents < 15 ? '#facc15' :
+        '#f87171';
+
+      centsEl.textContent =
+        cents > 0 ? `+${cents} центов` : `${cents} центов`;
+
+      centsEl.style.color = absCents < 5 ? '#4ade80' : '#aaa';
+
+      freqEl.textContent = freq.toFixed(1) + ' Гц';
+
+      const clamped = Math.max(-50, Math.min(50, cents));
+      const percent = 50 + (clamped / 50) * 50;
+
+      barEl.style.left = percent + '%';
+      barEl.style.background =
+        absCents < 5 ? '#4ade80' :
+        absCents < 15 ? '#facc15' :
+        '#f87171';
+    }
+
+    async function start() {
+      try {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          throw new Error('getUserMedia is not supported');
+        }
+
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: false,
+            noiseSuppression: false,
+            autoGainControl: false
+          }
+        });
+
+        audioContext = new (window.AudioContext || window.webkitAudioContext)();
+
+        if (audioContext.state === 'suspended') {
+          await audioContext.resume();
+        }
+
+        const source = audioContext.createMediaStreamSource(stream);
+
+        analyser = audioContext.createAnalyser();
+        analyser.fftSize = 2048;
+        analyser.smoothingTimeConstant = 0;
+
+        source.connect(analyser);
+
+        buffer = new Float32Array(analyser.fftSize);
+
+        startBtn.disabled = true;
+        startBtn.textContent = 'Работает...';
+        statusEl.textContent = 'Микрофон включён. Играй струну.';
+
+        function tick() {
+          analyser.getFloatTimeDomainData(buffer);
+
+          const pitch = autoCorrelate(
+            buffer,
+            audioContext.sampleRate
+          );
+
+          updateUI(pitch);
+          requestAnimationFrame(tick);
+        }
+
+        tick();
+
+      } catch (err) {
+        console.error(err);
+        statusEl.textContent =
+          'Не удалось получить доступ к микрофону. Разреши доступ и попробуй снова.';
+      }
+    }
+
+    startBtn.addEventListener('click', start);
+  </script>
+</body>
+</html>
